@@ -1,0 +1,171 @@
+oc和c、c++
+oc代码底层实现都是c、c++代码，整体流程是：oc->c\c++->汇编->机器语言
+oc的面向对象都是基于c、c++的数据结构实现的，oc的类、对象本质上就是c、c++的结构体:
+
+NSObject的实例对象底层结构体：
+struct NSObject_IMPL{
+	Class isa;
+}
+
+Typedef struct objc_class *Class;
+Class是一个指向结构体的指针，指针所占内存大小根据cpu位数决定，如果是64位则占用8个字节，如果是32位则占用4个字节；实际上一个NSObject对象分配了16个字节，实质上只用了8个字节(存放指针)，其中有8个字节是空出来的。alloc本质调用的是_objc_rootAllocWithZone,最底层调用的是calloc，里面规定最小分配内存为16字节，cor Function硬性规定为一个对象最小为16个字节，为了服务于框架
+内存对齐：一个结构体所占内存的大小是该结构体最大成员变量所占内存大小的倍数，ios系统也有自己的内存对齐，每个对象所占内存的大小是16的倍数，目的是提高cpu读取速度，优化内存的空间分配。
+
+//////////////////////////////////////////////////////////////////////////////////////////
+Ios中的对象有三种：实例对象，类对象，和元类对象；
+实例对象：
+Struct Person_IMPL{
+	//父类或者父父类或父父父类...的成员变量结构体，其中保存父类的数据
+	//但最终都会有一个isa指针（NSObject_IMPL结构体的isa指针）
+	//该指针指向该成员变量(Person)的类对象
+	struct NSObject_IMPL NSObject_IVARS;
+
+	成员变量的值存储(若赋值了)：
+	int age;
+
+	bool sex;
+
+	string name;
+}
+
+类对象：	获取类对象：[NSObject class]；class是oc方法，只能返回类对象
+Struct Person_IMPL{
+	Class isa;//指向改类的元类对象
+	Class superclass;//指向改类的父类 【类对象】
+	类的属性信息，类的对象方法
+	类的协议信息，类的成员变量信息(只存储成员变量的name，不存储他的值，类对象没有成员变量)
+}
+
+元类对象：获取元类对象objc_getClass([NSObject class]),调用runtime的方法，传入类对象，返回元类对象
+Struct Person_IMPL{
+	Class isa;//指向该首父类的元类对象--->NSObject的元类对象
+	Class superclass;//指向改类的父类 【元类对象】
+	类方法，即+号方法;
+}
+类对象和元类对象的数据类型是一样的，都是指向Class的结构体指针【类对象是实例对象的class类型的isa，元类对象是类对象的class类型的isa】，所以类对象和元类对象的数据类型是相同的
+
+
+//////////////////////////////////////////////////////////////////////////////////////////
+KVO
+通过runtime动态生成实例对象的子类，并将该实例对象的isa指针指向这个子类对象，在子类对象重写需要监听的set方法以此达到监听该属性的改变，重点是set方法，如果没有走set方法的话，是不会起到监听的功能的(但是通过KVC的话不管有没有set方法，都会有监听，KVC底层实现发送通知)
+KVC
+通过runtime查找该对象的分类的set、_set方法，如果有就调用，
+如果没有就查看：+(void)accessInstanceVariablesDirectly方法的返回值，如果是NO，就是不允许直接访问成员变量(报错),如果是YES，会按照_key,_isKey,key,isKey的顺序去查找成员变量并直接赋值,如果没有找到成员变量，同样会(报错),顺序是先找该类的set\_set方法，如果没有找父类的，直到找到(找到后就调用，不直接赋值)，如果都没找到，就按照_key,_isKey,key,isKey的顺序找该类的属性，如果没有在父类找，直到找到，如果都没找到，则(报错)，取值亦然
+
+
+//////////////////////////////////////////////////////////////////////////////////////////
+Category
+是在程序运行的时候，将分类中的对象方法会合并到该类的类对象方法，分类中的类方法会合并到该类的元类方法列表中(运行时机制)
+编译完毕后的底层结构是一个_category_t结构体：
+Struct _category_t {
+	char *name;//类名
+	struct _class *cls;//class
+	struct _method_list_t *instance_methods;//实例方法
+	struct _method_list_t *class_methods;//类方法
+	struct _protocol_list *protocols;//协议列表
+	struct _prop_list *properties;//属性列表
+}
+然后在运行的时候，通过runtime的remethodizeClass(cls)方法将将该结构体中的方法，属性等添加到该类、元类的结构体中
+
+
+extension：
+类扩展，跟category的区别是，类扩展是在编译的时候就合并到该之中了，不需要运行时来动态添加，所以类扩展的效率要相对高一些
+
+
+
+
+//////////////////////////////////////////////////////////////////////////////////////////
+关联对象
+在分类中声明属性，只会生成一个set方法和get方法，并不会真的生成成员变量
+设置关联对象：
+1.添加关联对象 objc_setAssociatedObject
+2.获取关联对象：objc_getAssociateObject
+3.移除所有关联对象：objc_removeAssociatedObjects
+存储过程：
+AssociationsManager-->
+AssociationsHashMap-->{
+			disguised_ptr_t:ObjectAssociationMap;
+			disguised_ptr_t:ObjectAssociationMap;
+			......:......;
+		       }
+disguised_ptr_t就是实例对象的指针
+ObjectAssociationMap-->
+			{
+			  void *:ObjetAssociation;
+			  void *:ObjetAssociation;
+			  ......:......;
+			}
+Void *就是你传入的key
+ObjetAssociation-->
+			{
+			  _uintptr_t:_policy;
+			  id:_value;
+			}
+_policy就是传入的策略，_value就是传入的关联值
+
+
+AssociationsManager是来管理整个关联对象的,对象销毁后，会自定抹除对应的map
+
+
+
+
+//////////////////////////////////////////////////////////////////////////////////////////
+block：
+
+什么是block：
+代码块：^{
+	  NSLog(@"这就是block");
+	};
+
+如何调用：^{
+	  NSLog(@"这就是block");
+	}（）;//这就调用了，但是这样写没有意义，block的目的是在需要的时候调用，而不是写完就调用，所以需要保存下来，等到需要的时候再调用.
+
+如何保存：
+void (^blockName)(void) = ^{
+			   NSLog(@"这就是block");
+			   };
+在需要调用的时候：
+blockName();//调用
+
+block底层：
+Block底层也是一个OC对象，并有一个isa指针，(oc对象底层就是个结构体)
+Block是封装了函数调用以及函数调用环境的OC对象
+
+
+
+//////////////////////////////////////////////////////////////////////////////////////////
+多线程：
+pthread c语言unix/linux/windows c语言 程序员管理
+NSThread 面向对象 oc 程序员管理
+GCD 代替NSThread C 自动管理
+NSOperation 底层是GCD 面向对象 OC 自动管理
+
+以上的底层都是pthread
+
+任务：决定任务在当前线程执行还是在子线程执行
+同步任务(立即在当前线程执行)
+异步任务(不要求立即执行，可以创建子线程执行任务)
+
+
+队列：任务的执行方式
+并发队列(允许多个任务并发执行)
+串行队列(多个任务一个接一个执行)
+【放到主队列的任务不会创建子线程，而是在主线程执行】主队列是一个特殊的串行队列
+
+在当前串行队列中添加同步任务，会造成死锁：
+    dispatch_queue_t queue = dispatch_get_main_queue();
+    dispatch_sync(queue, ^{
+        NSLog(@"");
+    });
+队列的特点：排队，IFO first in first out，先进先出
+同步的特点：当前任务执行完毕之后才能继续执行后面的任务
+使用sync(同步)往主队列(同一个串行队列)添加任务，就会产生死锁
+
+小知识：GCD的creat的c语言创建qunun无需release
+
+
+
+
+
+
